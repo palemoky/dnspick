@@ -174,6 +174,21 @@ func TestReusableExchangeRetriesStaleConnection(t *testing.T) {
 	}
 }
 
+// DoH must go out directly, like every other protocol, even when the machine
+// has a proxy configured in its environment.
+func TestDoHTransportIgnoresProxyEnvironment(t *testing.T) {
+	rt := newDoHTransport()
+	if rt.Proxy != nil {
+		t.Error("DoH transport has a proxy function; it must dial directly")
+	}
+	if http.RoundTripper(rt) == http.DefaultTransport {
+		t.Error("DoH transport is the shared http.DefaultTransport; each server needs its own")
+	}
+	if other := newDoHTransport(); other == rt {
+		t.Error("newDoHTransport returned the same transport twice")
+	}
+}
+
 func TestDohQuery(t *testing.T) {
 	client := &http.Client{Timeout: time.Second}
 

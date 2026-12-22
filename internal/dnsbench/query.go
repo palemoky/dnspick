@@ -39,13 +39,14 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 		return reusableExchange(client, net.JoinHostPort(ip, server.portOr(defaultDoTPort)))
 
 	case DOH:
-		client := &http.Client{Timeout: timeout}
+		rt := newDoHTransport()
+		client := &http.Client{Timeout: timeout, Transport: rt}
 		q := func(domain string) (time.Duration, error) {
 			start := time.Now()
 			err := dohQuery(client, server.Address, domain)
 			return time.Since(start), err
 		}
-		return q, client.CloseIdleConnections
+		return q, rt.CloseIdleConnections
 
 	case DOH3:
 		// HTTP/3 (QUIC) transport. The endpoint is a regular https:// URL and the
@@ -65,6 +66,20 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 		}
 		return q, func() {}
 	}
+}
+
+// newDoHTransport returns an HTTP transport private to a single DoH server.
+//
+// http.DefaultTransport is deliberately not used. It honors the HTTP(S)_PROXY
+// environment variables, so on a machine with a proxy configured DoH would be
+// measured through the proxy while UDP, DoT and DoH3 go out directly, making the
+// protocols incomparable. It is also shared process-wide, so one server
+// finishing and closing its idle connections would tear down the connections of
+// the DoH servers still being measured.
+func newDoHTransport() *http.Transport {
+	rt := http.DefaultTransport.(*http.Transport).Clone()
+	rt.Proxy = nil
+	return rt
 }
 
 // isTimeout reports whether err is a network timeout (a query that got no
