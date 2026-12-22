@@ -22,7 +22,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: "go.mod"
+          # The latest stable Go, so release binaries carry current standard
+          # library security fixes. go-version-file would install exactly the
+          # minimum version named in go.mod (see ci.yml).
+          go-version: stable
+          check-latest: true
           cache: true
 
       - name: Build and Package

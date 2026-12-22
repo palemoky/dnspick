@@ -16,7 +16,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # The latest stable Go, not go-version-file: the `go` line in go.mod
+          # is a minimum (1.26.0) and setup-go would install exactly that,
+          # a patch release with dozens of since-fixed standard library
+          # vulnerabilities. release.yml builds with the same toolchain.
+          go-version: stable
+          check-latest: true
           cache: true
       - name: Vet
         run: go vet ./...
@@ -41,7 +46,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
           cache: true
       # Reports only vulnerabilities in code dnspick actually calls.
       - name: govulncheck
