@@ -30,8 +30,8 @@ type Options struct {
 
 // Result is the final benchmark result for a single DNS server.
 type Result struct {
-	Name, Address      string
-	Protocol           Protocol // UDP, DOT or DOH
+	Name, Address      string   // Address includes the port when a non-default one is set
+	Protocol           Protocol // UDP, DOT, DOH or DOH3
 	AvgTime            time.Duration
 	SuccessRate, Score float64
 	Successes, Total   int
@@ -157,7 +157,7 @@ func aggregateResults(resultsChan <-chan queryResult) map[string]*serverStat {
 	for result := range resultsChan {
 		stats, ok := serverStats[result.server.Name]
 		if !ok {
-			stats = &serverStat{address: result.server.Address, protocol: result.server.Protocol, isSystem: result.server.IsSystem}
+			stats = &serverStat{address: result.server.HostPort(), protocol: result.server.Protocol, isSystem: result.server.IsSystem}
 			serverStats[result.server.Name] = stats
 		}
 		stats.total++

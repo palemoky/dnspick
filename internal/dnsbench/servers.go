@@ -5,8 +5,11 @@ package dnsbench
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Protocol identifies the DNS transport used by a server.
@@ -20,12 +23,36 @@ const (
 	DOH3 Protocol = "doh3" // DNS-over-HTTPS carried over HTTP/3 (QUIC)
 )
 
+// Default ports for the protocols whose address is a bare host.
+const (
+	defaultUDPPort = "53"
+	defaultDoTPort = "853"
+)
+
 // Server describes a DNS server to be tested.
 type Server struct {
 	Name     string
-	Address  string
+	Address  string // IP or hostname (UDP, DoT), or the https:// endpoint (DoH, DoH3)
+	Port     string // non-default port for UDP/DoT; empty means the protocol default
 	Protocol Protocol
 	IsSystem bool // whether this is the detected system default DNS
+}
+
+// HostPort returns the address as it is displayed and reported: the bare
+// Address, or host:port when a non-default port is set.
+func (s Server) HostPort() string {
+	if s.Port == "" {
+		return s.Address
+	}
+	return net.JoinHostPort(s.Address, s.Port)
+}
+
+// portOr returns the server's custom port, or def when none is set.
+func (s Server) portOr(def string) string {
+	if s.Port == "" {
+		return def
+	}
+	return s.Port
 }
 
 // Domain categories. These are stable internal keys; use CategoryLabel for
@@ -118,15 +145,19 @@ var DefaultServers = []Server{
 // server's protocol from its URL scheme, preserving input order and skipping
 // duplicates:
 //
-//	h3://host/path    -> DoH3 (rewritten to https:// for the request)
-//	https://host/path -> DoH
-//	tls://host        -> DoT (scheme stripped; host used for TLS SNI)
-//	host or IP        -> UDP
+//	h3://host/path     -> DoH3 (rewritten to https:// for the request)
+//	https://host/path  -> DoH
+//	tls://host[:port]  -> DoT (host used for TLS SNI; port defaults to 853)
+//	udp://host[:port]  -> UDP (port defaults to 53)
+//	host[:port] or IP  -> UDP
 //
-// Entries that cannot be parsed are skipped.
-func ParseServers(raw string) []Server {
+// An IPv6 literal with a port must be bracketed: [2001:db8::1]:5353.
+//
+// Entries that cannot be parsed (an unsupported scheme such as tcp://, a bad
+// port, a malformed host) are returned in invalid rather than being guessed at,
+// so a typo is reported instead of silently benchmarking something else.
+func ParseServers(raw string) (servers []Server, invalid []string) {
 	seen := make(map[string]struct{})
-	var servers []Server
 	for entry := range strings.SplitSeq(raw, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -134,65 +165,124 @@ func ParseServers(raw string) []Server {
 		}
 		s, ok := parseServer(entry)
 		if !ok {
+			invalid = append(invalid, entry)
 			continue
 		}
 		// Deduplicate on the parsed result rather than the raw text, so that
 		// equivalent spellings of one server collapse into a single entry
 		// (e.g. "2606:4700:4700::1111" and "udp://[2606:4700:4700::1111]").
-		key := string(s.Protocol) + "|" + s.Address
+		key := string(s.Protocol) + "|" + s.Address + "|" + s.Port
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
 		servers = append(servers, s)
 	}
-	return servers
+	return servers, invalid
 }
 
-func normalizeHost(host string) string {
-	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
-		unbracketed := host[1 : len(host)-1]
-		if net.ParseIP(unbracketed) != nil {
-			return unbracketed
-		}
+// parseServer turns a single user-supplied entry into a Server. ok is false
+// when the entry uses an unsupported scheme or is malformed.
+func parseServer(entry string) (Server, bool) {
+	scheme, rest, hasScheme := strings.Cut(entry, "://")
+	if !hasScheme {
+		return parseHostServer(entry, UDP, defaultUDPPort)
 	}
 
-	return host
-}
-
-// parseServer turns a single user-supplied entry into a Server.
-func parseServer(entry string) (Server, bool) {
-	switch {
-	case strings.HasPrefix(entry, "h3://"):
+	switch strings.ToLower(scheme) {
+	case "h3":
 		// HTTP/3 transport requires an https URL; rewrite the scheme but keep
 		// the rest of the endpoint intact.
-		addr := "https://" + strings.TrimPrefix(entry, "h3://")
-		return Server{Name: customName(hostOf(addr), DOH3), Address: addr, Protocol: DOH3}, true
-
-	case strings.HasPrefix(entry, "https://"):
-		return Server{Name: customName(hostOf(entry), DOH), Address: entry, Protocol: DOH}, true
-
-	case strings.HasPrefix(entry, "tls://"):
-		host := normalizeHost(strings.TrimPrefix(entry, "tls://"))
-		return Server{Name: customName(host, DOT), Address: host, Protocol: DOT}, true
-
-	case strings.HasPrefix(entry, "udp://"):
-		host := normalizeHost(strings.TrimPrefix(entry, "udp://"))
-		return Server{Name: customName(host, UDP), Address: host, Protocol: UDP}, true
-
+		return parseURLServer("https://"+rest, DOH3)
+	case "https":
+		return parseURLServer("https://"+rest, DOH)
+	case "tls":
+		return parseHostServer(rest, DOT, defaultDoTPort)
+	case "udp":
+		return parseHostServer(rest, UDP, defaultUDPPort)
 	default:
-		host := normalizeHost(entry)
-		return Server{Name: customName(host, UDP), Address: host, Protocol: UDP}, true
+		return Server{}, false
 	}
 }
 
-// hostOf extracts the host portion of an https URL, falling back to the raw
-// string when it cannot be parsed.
-func hostOf(rawURL string) string {
-	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
-		return u.Host
+// parseURLServer builds a DoH/DoH3 server from its https:// endpoint.
+func parseURLServer(endpoint string, p Protocol) (Server, bool) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" {
+		return Server{}, false
 	}
-	return rawURL
+	return Server{Name: customName(u.Host, p), Address: endpoint, Protocol: p}, true
+}
+
+// parseHostServer builds a UDP/DoT server from "host", "host:port", an IP
+// literal or a bracketed IPv6 literal with an optional port. A port equal to
+// the protocol default is dropped so both spellings name the same server.
+func parseHostServer(raw string, p Protocol, defaultPort string) (Server, bool) {
+	host, port, ok := splitHostPort(raw)
+	if !ok {
+		return Server{}, false
+	}
+	if port == defaultPort {
+		port = ""
+	}
+	s := Server{Address: host, Port: port, Protocol: p}
+	s.Name = customName(s.HostPort(), p)
+	return s, true
+}
+
+// splitHostPort separates an optional port from a host. The forms accepted are
+// an IP literal ("1.1.1.1", "2606:4700:4700::1111"), a bracketed IP literal
+// ("[2606:4700:4700::1111]"), and "host:port" / "[ipv6]:port". A bare IPv6
+// literal is never split: its colons are part of the address.
+func splitHostPort(raw string) (host, port string, ok bool) {
+	if _, err := netip.ParseAddr(raw); err == nil {
+		return raw, "", true
+	}
+	if len(raw) >= 2 && raw[0] == '[' && raw[len(raw)-1] == ']' {
+		inner := raw[1 : len(raw)-1]
+		if _, err := netip.ParseAddr(inner); err != nil {
+			return "", "", false
+		}
+		return inner, "", true
+	}
+
+	host = raw
+	if strings.Contains(raw, ":") {
+		h, p, err := net.SplitHostPort(raw)
+		if err != nil {
+			return "", "", false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", false
+		}
+		host, port = h, strconv.Itoa(n) // normalizes the spelling ("0053" -> "53")
+	}
+	if !validHost(host) {
+		return "", "", false
+	}
+	return host, port, true
+}
+
+// validHost reports whether host is an IP literal or looks like a hostname.
+// It exists to reject leftovers of a mistyped entry (a path, a stray scheme,
+// whitespace), not to enforce every rule of RFC 1123.
+func validHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if host[0] == '.' || host[0] == '-' {
+		return false
+	}
+	for _, r := range host {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // customName builds a display name for a user-supplied server, e.g.

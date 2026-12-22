@@ -126,3 +126,20 @@ func TestCalculateScores(t *testing.T) {
 		t.Fatalf("fast AvgTime=%v, want 10ms", res[0].AvgTime)
 	}
 }
+
+// A custom port is part of the address a result reports, so the user can tell
+// 192.168.1.1:5353 apart from the resolver on port 53 of the same host.
+func TestAggregateResultsReportsCustomPort(t *testing.T) {
+	ch := make(chan queryResult, 2)
+	ch <- queryResult{server: Server{Name: "custom", Address: "192.168.1.1", Port: "5353", Protocol: UDP}}
+	ch <- queryResult{server: Server{Name: "plain", Address: "192.168.1.1", Protocol: UDP}}
+	close(ch)
+
+	stats := aggregateResults(ch)
+	if got := stats["custom"].address; got != "192.168.1.1:5353" {
+		t.Errorf("custom-port address = %q, want %q", got, "192.168.1.1:5353")
+	}
+	if got := stats["plain"].address; got != "192.168.1.1" {
+		t.Errorf("default-port address = %q, want %q", got, "192.168.1.1")
+	}
+}

@@ -137,7 +137,11 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 	var servers []dnsbench.Server
 	var network *ui.NetworkInfo
 	if cmd.Flags().Changed("servers") {
-		servers = dnsbench.ParseServers(serversStr)
+		var invalid []string
+		servers, invalid = dnsbench.ParseServers(serversStr)
+		if len(invalid) > 0 {
+			return fmt.Errorf(m.ErrBadServers, strings.Join(invalid, ", "))
+		}
 		if len(servers) == 0 {
 			return fmt.Errorf("%s", m.ErrNoServers)
 		}

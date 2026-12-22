@@ -26,7 +26,7 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 	case UDP:
 		ip := resolveHost(server.Address, timeout)
 		client := &dns.Client{Net: "udp", Timeout: timeout}
-		return reusableExchange(client, net.JoinHostPort(ip, "53"))
+		return reusableExchange(client, net.JoinHostPort(ip, server.portOr(defaultUDPPort)))
 
 	case DOT:
 		ip := resolveHost(server.Address, timeout)
@@ -35,7 +35,7 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 			Timeout:   timeout,
 			TLSConfig: &tls.Config{ServerName: server.Address},
 		}
-		return reusableExchange(client, net.JoinHostPort(ip, "853"))
+		return reusableExchange(client, net.JoinHostPort(ip, server.portOr(defaultDoTPort)))
 
 	case DOH:
 		client := &http.Client{Timeout: timeout}
