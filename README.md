@@ -165,12 +165,15 @@ dnspick --json | jq '.recommendation.top'
 
 # Benchmark custom IPv6 DNS servers
 dnspick -s "2606:4700:4700::1111,udp://[2001:4860:4860::8888]"
+
+# Benchmark resolvers on non-standard ports (e.g. a local resolver on 5353)
+dnspick -s "192.168.1.1:5353,tls://dns.example:8853"
 ```
 
 | Flag              | Short | Default       | Description                                                                 |
 | ----------------- | ----- | ------------- | --------------------------------------------------------------------------- |
 | `--domains`       | `-d`  | built-in list | Comma-separated custom domains to test (deduplicated); falls back to the built-in domestic/foreign list |
-| `--servers`       | `-s`  | built-in list | Comma-separated custom DNS servers; protocol is inferred from the scheme (`1.1.1.1` or `2606:4700:4700::1111` → UDP, `udp://[2001:4860:4860::8888]` → UDP over IPv6, `tls://host` → DoT, `https://host/dns-query` → DoH, `h3://host/dns-query` → DoH3) |
+| `--servers`       | `-s`  | built-in list | Comma-separated custom DNS servers; protocol is inferred from the scheme (`1.1.1.1` or `2606:4700:4700::1111` → UDP, `udp://[2001:4860:4860::8888]` → UDP over IPv6, `tls://host` → DoT, `https://host/dns-query` → DoH, `h3://host/dns-query` → DoH3); UDP and DoT accept an optional `:port` |
 | `--queries`       | `-q`  | `3`           | Number of queries per domain                                                |
 | `--timeout`       | `-t`  | `2s`          | Timeout per query                                                           |
 | `--concurrency`   | `-c`  | `16`          | Maximum number of servers tested concurrently                               |
@@ -180,6 +183,8 @@ dnspick -s "2606:4700:4700::1111,udp://[2001:4860:4860::8888]"
 | `--no-update`     |       | `false`       | Do not check for or install a newer release (same as `DNSPICK_NO_UPDATE=1`) |
 
 IPv6 literals can be passed directly or enclosed in brackets when using the `udp://` scheme.
+
+UDP and DoT servers take an optional port (`192.168.1.1:5353`, `tls://dns.example:8853`); it defaults to 53 and 853 respectively. An IPv6 literal with a port must be bracketed: `[2001:db8::1]:5353`. An entry that cannot be parsed, such as one with an unsupported scheme like `tcp://`, stops the run with an error instead of being skipped.
 
 ---
 
