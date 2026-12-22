@@ -20,7 +20,29 @@ jobs:
           cache: true
       - name: Vet
         run: go vet ./...
+      # Windows and macOS have their own code paths (console pause, system DNS
+      # detection). Type-check them here rather than discovering a break when a
+      # release tag is built.
+      - name: Vet (Windows, macOS)
+        run: |
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
       - name: Test
         run: go test -race ./...
       - name: Build
         run: go build -v ./...
+
+  govulncheck:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      # Reports only vulnerabilities in code dnspick actually calls.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
