@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -66,13 +67,32 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 	}
 }
 
+// isTimeout reports whether err is a network timeout (a query that got no
+// answer in time), as opposed to a connection that was refused or closed.
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // reusableExchange maintains a persistent connection (a UDP socket or DoT TLS
 // connection) reused across queries, so each measurement reflects a single
-// query round-trip rather than a fresh handshake every time. A broken
-// connection is reconnected and retried once. A querier is used sequentially
-// within a single goroutine, so no locking is needed.
+// query round-trip rather than a fresh handshake every time.
+//
+// A query is retried once only when an already-open connection fails with a
+// non-timeout error, i.e. the peer closed it while it sat idle. A timeout is
+// never retried: it is a lost or unanswered query, and retrying would both hide
+// it from the success rate and make an unreachable server cost two timeouts per
+// query. A querier is used sequentially within a single goroutine, so no
+// locking is needed.
 func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 	var conn *dns.Conn
+
+	drop := func() {
+		if conn != nil {
+			conn.Close()
+			conn = nil
+		}
+	}
 
 	exchange := func(m *dns.Msg) (*dns.Msg, error) {
 		if conn == nil {
@@ -90,24 +110,19 @@ func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 		m := new(dns.Msg)
 		m.SetQuestion(dns.Fqdn(domain), dns.TypeA)
 
+		reused := conn != nil
 		start := time.Now()
 		r, err := exchange(m)
-		if err != nil {
-			// The connection may have been closed by the peer; drop it and retry once.
-			if conn != nil {
-				conn.Close()
-				conn = nil
-			}
+		if err != nil && reused && !isTimeout(err) {
+			// The idle connection was closed by the peer; reconnect and retry once.
+			drop()
 			start = time.Now() // reset so the measurement reflects only the retry
 			r, err = exchange(m)
 		}
 		elapsed := time.Since(start)
 
 		if err != nil {
-			if conn != nil {
-				conn.Close()
-				conn = nil
-			}
+			drop()
 			return elapsed, err
 		}
 		if r.Rcode != dns.RcodeSuccess {
@@ -116,13 +131,7 @@ func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 		return elapsed, nil
 	}
 
-	closeFn := func() {
-		if conn != nil {
-			conn.Close()
-			conn = nil
-		}
-	}
-	return query, closeFn
+	return query, drop
 }
 
 // dohQuery sends a single DoH query per RFC 8484 in wire-format
