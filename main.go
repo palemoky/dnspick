@@ -275,7 +275,8 @@ func main() {
 
 	err := rootCmd.Execute()
 	if err != nil {
-		fmt.Println(err)
+		// Errors go to stderr so that stdout stays clean for --json consumers.
+		fmt.Fprintln(os.Stderr, err)
 	}
 
 	// On Windows a double-click (or a launcher like Listary) gives the process
