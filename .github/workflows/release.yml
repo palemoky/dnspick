@@ -22,7 +22,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: "go.mod"
+          # The latest stable Go, so release binaries carry current standard
+          # library security fixes. go-version-file would install exactly the
+          # minimum version named in go.mod (see ci.yml).
+          go-version: stable
+          check-latest: true
           cache: true
 
       - name: Build and Package
@@ -80,11 +84,25 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: release-assets/
+          merge-multiple: true
+
+      # `dnspick update` and the install scripts verify the archive they
+      # download against this list, and refuse an archive that is not on it.
+      - name: Generate checksums
+        working-directory: release-assets
+        run: |
+          sha256sum -- *.tar.gz *.zip > checksums.txt
+          cat checksums.txt
+          # One line per platform archive, or the release is incomplete.
+          test "$(wc -l < checksums.txt)" -eq 6
 
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            release-assets/**/*
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/checksums.txt

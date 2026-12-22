@@ -116,6 +116,10 @@ dnspick update
 
 dnspick also checks for a newer release in the background while it runs. On an interactive terminal it prints a notice and updates itself in place automatically when one is found; when the output is piped or in CI it just prints a one-line hint instead (so scripted runs are never self-modified). The check is non-blocking, only happens on release builds, and is silently skipped when offline.
 
+An update is verified before it is applied: the downloaded archive must match the SHA-256 published in that release's `checksums.txt`, otherwise the update is refused and the installed binary is left untouched. The install scripts perform the same check.
+
+To turn the background check off (and the automatic update with it), pass `--no-update` or set the environment variable `DNSPICK_NO_UPDATE=1`. `dnspick update` keeps working on demand.
+
 ### macOS says "damaged / move to Trash"
 
 Because this tool is not notarized through Apple's paid program, macOS Gatekeeper blocks programs downloaded from the internet and shows messages like "cannot verify the developer" or "damaged and should be moved to the Trash". This is expected and the **file is not actually damaged**. Use any one of the following:
@@ -161,20 +165,26 @@ dnspick --json | jq '.recommendation.top'
 
 # Benchmark custom IPv6 DNS servers
 dnspick -s "2606:4700:4700::1111,udp://[2001:4860:4860::8888]"
+
+# Benchmark resolvers on non-standard ports (e.g. a local resolver on 5353)
+dnspick -s "192.168.1.1:5353,tls://dns.example:8853"
 ```
 
 | Flag              | Short | Default       | Description                                                                 |
 | ----------------- | ----- | ------------- | --------------------------------------------------------------------------- |
 | `--domains`       | `-d`  | built-in list | Comma-separated custom domains to test (deduplicated); falls back to the built-in domestic/foreign list |
-| `--servers`       | `-s`  | built-in list | Comma-separated custom DNS servers; protocol is inferred from the scheme (`1.1.1.1` or `2606:4700:4700::1111` → UDP, `udp://[2001:4860:4860::8888]` → UDP over IPv6, `tls://host` → DoT, `https://host/dns-query` → DoH, `h3://host/dns-query` → DoH3) |
+| `--servers`       | `-s`  | built-in list | Comma-separated custom DNS servers; protocol is inferred from the scheme (`1.1.1.1` or `2606:4700:4700::1111` → UDP, `udp://[2001:4860:4860::8888]` → UDP over IPv6, `tls://host` → DoT, `https://host/dns-query` → DoH, `h3://host/dns-query` → DoH3); UDP and DoT accept an optional `:port` |
 | `--queries`       | `-q`  | `3`           | Number of queries per domain                                                |
 | `--timeout`       | `-t`  | `2s`          | Timeout per query                                                           |
 | `--concurrency`   | `-c`  | `16`          | Maximum number of servers tested concurrently                               |
 | `--no-system-dns` |       | `false`       | Do not detect or test the current system default DNS                        |
 | `--lang`          |       | `$LANG`       | UI language: `en` or `zh` (defaults to the system `LANG` environment variable) |
 | `--json`          |       | `false`       | Output machine-readable JSON to stdout (suppresses the progress UI)         |
+| `--no-update`     |       | `false`       | Do not check for or install a newer release (same as `DNSPICK_NO_UPDATE=1`) |
 
 IPv6 literals can be passed directly or enclosed in brackets when using the `udp://` scheme.
+
+UDP and DoT servers take an optional port (`192.168.1.1:5353`, `tls://dns.example:8853`); it defaults to 53 and 853 respectively. An IPv6 literal with a port must be bracketed: `[2001:db8::1]:5353`. An entry that cannot be parsed, such as one with an unsupported scheme like `tcp://`, stops the run with an error instead of being skipped.
 
 ---
 

@@ -11,6 +11,13 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 10
+    # One pull request for the whole batch. Separate ones each rewrite
+    # neighbouring lines of go.mod and go.sum, so merging one puts the rest in
+    # conflict and each needs a rebase and another CI run.
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
     commit-message:
       prefix: "chore(deps)"
     labels:
@@ -25,6 +32,10 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
     commit-message:
       prefix: "ci(deps)"
     labels:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,7 +27,7 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 	case UDP:
 		ip := resolveHost(server.Address, timeout)
 		client := &dns.Client{Net: "udp", Timeout: timeout}
-		return reusableExchange(client, net.JoinHostPort(ip, "53"))
+		return reusableExchange(client, net.JoinHostPort(ip, server.portOr(defaultUDPPort)))
 
 	case DOT:
 		ip := resolveHost(server.Address, timeout)
@@ -35,16 +36,17 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 			Timeout:   timeout,
 			TLSConfig: &tls.Config{ServerName: server.Address},
 		}
-		return reusableExchange(client, net.JoinHostPort(ip, "853"))
+		return reusableExchange(client, net.JoinHostPort(ip, server.portOr(defaultDoTPort)))
 
 	case DOH:
-		client := &http.Client{Timeout: timeout}
+		rt := newDoHTransport()
+		client := &http.Client{Timeout: timeout, Transport: rt}
 		q := func(domain string) (time.Duration, error) {
 			start := time.Now()
 			err := dohQuery(client, server.Address, domain)
 			return time.Since(start), err
 		}
-		return q, client.CloseIdleConnections
+		return q, rt.CloseIdleConnections
 
 	case DOH3:
 		// HTTP/3 (QUIC) transport. The endpoint is a regular https:// URL and the
@@ -66,13 +68,46 @@ func newQuerier(server Server, timeout time.Duration) (querier, func()) {
 	}
 }
 
+// newDoHTransport returns an HTTP transport private to a single DoH server.
+//
+// http.DefaultTransport is deliberately not used. It honors the HTTP(S)_PROXY
+// environment variables, so on a machine with a proxy configured DoH would be
+// measured through the proxy while UDP, DoT and DoH3 go out directly, making the
+// protocols incomparable. It is also shared process-wide, so one server
+// finishing and closing its idle connections would tear down the connections of
+// the DoH servers still being measured.
+func newDoHTransport() *http.Transport {
+	rt := http.DefaultTransport.(*http.Transport).Clone()
+	rt.Proxy = nil
+	return rt
+}
+
+// isTimeout reports whether err is a network timeout (a query that got no
+// answer in time), as opposed to a connection that was refused or closed.
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // reusableExchange maintains a persistent connection (a UDP socket or DoT TLS
 // connection) reused across queries, so each measurement reflects a single
-// query round-trip rather than a fresh handshake every time. A broken
-// connection is reconnected and retried once. A querier is used sequentially
-// within a single goroutine, so no locking is needed.
+// query round-trip rather than a fresh handshake every time.
+//
+// A query is retried once only when an already-open connection fails with a
+// non-timeout error, i.e. the peer closed it while it sat idle. A timeout is
+// never retried: it is a lost or unanswered query, and retrying would both hide
+// it from the success rate and make an unreachable server cost two timeouts per
+// query. A querier is used sequentially within a single goroutine, so no
+// locking is needed.
 func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 	var conn *dns.Conn
+
+	drop := func() {
+		if conn != nil {
+			conn.Close()
+			conn = nil
+		}
+	}
 
 	exchange := func(m *dns.Msg) (*dns.Msg, error) {
 		if conn == nil {
@@ -90,24 +125,19 @@ func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 		m := new(dns.Msg)
 		m.SetQuestion(dns.Fqdn(domain), dns.TypeA)
 
+		reused := conn != nil
 		start := time.Now()
 		r, err := exchange(m)
-		if err != nil {
-			// The connection may have been closed by the peer; drop it and retry once.
-			if conn != nil {
-				conn.Close()
-				conn = nil
-			}
+		if err != nil && reused && !isTimeout(err) {
+			// The idle connection was closed by the peer; reconnect and retry once.
+			drop()
 			start = time.Now() // reset so the measurement reflects only the retry
 			r, err = exchange(m)
 		}
 		elapsed := time.Since(start)
 
 		if err != nil {
-			if conn != nil {
-				conn.Close()
-				conn = nil
-			}
+			drop()
 			return elapsed, err
 		}
 		if r.Rcode != dns.RcodeSuccess {
@@ -116,13 +146,7 @@ func reusableExchange(client *dns.Client, addr string) (querier, func()) {
 		return elapsed, nil
 	}
 
-	closeFn := func() {
-		if conn != nil {
-			conn.Close()
-			conn = nil
-		}
-	}
-	return query, closeFn
+	return query, drop
 }
 
 // dohQuery sends a single DoH query per RFC 8484 in wire-format

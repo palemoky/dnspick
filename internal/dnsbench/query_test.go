@@ -74,6 +74,121 @@ func TestReusableExchangeServfail(t *testing.T) {
 	}
 }
 
+// An unanswered query is a lost query. It must be sent once and reported as a
+// failure after one timeout, not resent behind the caller's back.
+func TestReusableExchangeDoesNotRetryTimeouts(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer pc.Close()
+
+	var received atomic.Int32
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			if _, _, err := pc.ReadFrom(buf); err != nil {
+				return
+			}
+			received.Add(1) // swallow the query, never answer
+		}
+	}()
+
+	const timeout = 150 * time.Millisecond
+	q, closeFn := reusableExchange(&dns.Client{Net: "udp", Timeout: timeout}, pc.LocalAddr().String())
+	defer closeFn()
+
+	// The first query dials a fresh socket; the second reuses it. Neither may
+	// be retried.
+	for i := range 2 {
+		start := time.Now()
+		if _, err := q("example.com"); err == nil {
+			t.Fatalf("query %d: expected a timeout error", i)
+		}
+		if wall := time.Since(start); wall >= 2*timeout {
+			t.Errorf("query %d took %v, want about one timeout (%v)", i, wall, timeout)
+		}
+	}
+
+	time.Sleep(50 * time.Millisecond) // let the listener drain
+	if got := received.Load(); got != 2 {
+		t.Errorf("server received %d packets for 2 queries, want 2 (no retries)", got)
+	}
+}
+
+// A server that drops a query must be charged a failure for it, even though a
+// retry would have been answered.
+func TestReusableExchangeReportsLostQuery(t *testing.T) {
+	var calls atomic.Int32
+	addr := startTestDNS(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		if calls.Add(1) == 1 {
+			return // drop the first query
+		}
+		m := new(dns.Msg)
+		m.SetReply(r)
+		w.WriteMsg(m)
+	})
+
+	q, closeFn := reusableExchange(&dns.Client{Net: "udp", Timeout: 150 * time.Millisecond}, addr)
+	defer closeFn()
+
+	if _, err := q("example.com"); err == nil {
+		t.Fatal("the dropped query was reported as a success")
+	}
+	if _, err := q("example.com"); err != nil {
+		t.Fatalf("the following query should succeed on a fresh socket: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("server received %d queries, want 2", got)
+	}
+}
+
+// A connection the peer closed while it sat idle is not the server failing a
+// query: reconnect and retry once, transparently.
+func TestReusableExchangeRetriesStaleConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var calls atomic.Int32
+	srv := &dns.Server{Listener: ln, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		calls.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(r)
+		w.WriteMsg(m)
+		w.Close() // hang up after every answer
+	})}
+	go srv.ActivateAndServe()
+	t.Cleanup(func() { srv.Shutdown() })
+
+	q, closeFn := reusableExchange(&dns.Client{Net: "tcp", Timeout: time.Second}, ln.Addr().String())
+	defer closeFn()
+
+	for i := range 3 {
+		if _, err := q("example.com"); err != nil {
+			t.Fatalf("query %d: %v", i, err)
+		}
+	}
+	if got := calls.Load(); got != 3 {
+		t.Errorf("server answered %d queries, want 3", got)
+	}
+}
+
+// DoH must go out directly, like every other protocol, even when the machine
+// has a proxy configured in its environment.
+func TestDoHTransportIgnoresProxyEnvironment(t *testing.T) {
+	rt := newDoHTransport()
+	if rt.Proxy != nil {
+		t.Error("DoH transport has a proxy function; it must dial directly")
+	}
+	if http.RoundTripper(rt) == http.DefaultTransport {
+		t.Error("DoH transport is the shared http.DefaultTransport; each server needs its own")
+	}
+	if other := newDoHTransport(); other == rt {
+		t.Error("newDoHTransport returned the same transport twice")
+	}
+}
+
 func TestDohQuery(t *testing.T) {
 	client := &http.Client{Timeout: time.Second}
 

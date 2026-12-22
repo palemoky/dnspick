@@ -53,10 +53,11 @@ fi
 # 4. Build the download URL
 ASSET="${APP}-${OS}-${ARCH}.tar.gz"
 if [ "$VERSION" = "latest" ]; then
-	URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+	BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
-	URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
+	BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
+URL="${BASE_URL}/${ASSET}"
 
 info "platform: ${OS}/${ARCH}, version: ${VERSION}"
 
@@ -65,6 +66,33 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 info "downloading ${ASSET} ..."
 $DL "$TMP/$ASSET" "$URL" || die "download failed: $URL"
+
+# Verify the archive against the release's checksums.txt before unpacking it.
+# Releases older than the checksum list (and systems without a SHA-256 tool)
+# are installed unverified, with a warning; a mismatch is always fatal.
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print $1}'
+	fi
+}
+if $DL "$TMP/checksums.txt" "${BASE_URL}/checksums.txt" 2>/dev/null; then
+	expected=$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/checksums.txt")
+	actual=$(sha256_of "$TMP/$ASSET")
+	if [ -z "$expected" ]; then
+		die "checksums.txt lists no checksum for ${ASSET}"
+	elif [ -z "$actual" ]; then
+		warn "sha256sum/shasum not found; skipping checksum verification"
+	elif [ "$expected" != "$actual" ]; then
+		die "checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}"
+	else
+		ok "checksum verified"
+	fi
+else
+	warn "this release publishes no checksums.txt; skipping checksum verification"
+fi
+
 tar -xzf "$TMP/$ASSET" -C "$TMP" || die "extraction failed"
 
 # The binary in the archive is named dnspick-<os>-<arch>; rename it to dnspick.

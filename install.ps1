@@ -36,11 +36,12 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
 
 # 2. Build the download URL
 $Asset = "$App-windows-$Arch.zip"
-$Url = if ($Version -eq 'latest') {
-    "https://github.com/$Repo/releases/latest/download/$Asset"
+$BaseUrl = if ($Version -eq 'latest') {
+    "https://github.com/$Repo/releases/latest/download"
 } else {
-    "https://github.com/$Repo/releases/download/$Version/$Asset"
+    "https://github.com/$Repo/releases/download/$Version"
 }
+$Url = "$BaseUrl/$Asset"
 
 Info "platform: windows/$Arch, version: $Version"
 
@@ -54,6 +55,35 @@ try {
         Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
     } catch {
         Die "download failed: $Url"
+    }
+
+    # Verify the archive against the release's checksums.txt before unpacking
+    # it. Releases older than the checksum list are installed unverified, with
+    # a warning; a mismatch is always fatal.
+    $SumsPath = Join-Path $Tmp 'checksums.txt'
+    $HaveSums = $true
+    try {
+        Invoke-WebRequest -Uri "$BaseUrl/checksums.txt" -OutFile $SumsPath -UseBasicParsing
+    } catch {
+        $HaveSums = $false
+    }
+    if ($HaveSums) {
+        $Expected = $null
+        foreach ($Line in Get-Content -Path $SumsPath) {
+            $Fields = -split $Line
+            if ($Fields.Count -eq 2 -and $Fields[1].TrimStart('*') -eq $Asset) {
+                $Expected = $Fields[0]
+                break
+            }
+        }
+        if (-not $Expected) { Die "checksums.txt lists no checksum for $Asset" }
+        $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash
+        if ($Actual -ne $Expected) {
+            Die "checksum mismatch for ${Asset}: expected $Expected, got $Actual"
+        }
+        Ok 'checksum verified'
+    } else {
+        Warn 'this release publishes no checksums.txt; skipping checksum verification'
     }
 
     Info "extracting ..."

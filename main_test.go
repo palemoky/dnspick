@@ -63,3 +63,31 @@ func TestNetworkNotice(t *testing.T) {
 		})
 	}
 }
+
+// The background update check is on by default and can be turned off by the
+// flag or by a truthy DNSPICK_NO_UPDATE; false-like values leave it on.
+func TestUpdateDisabled(t *testing.T) {
+	tests := []struct {
+		flag bool
+		env  string
+		want bool
+	}{
+		{false, "", false},
+		{true, "", true},
+		{false, "1", true},
+		{false, "true", true},
+		{false, "yes", true},
+		{false, " 1 ", true},
+		{false, "0", false},
+		{false, "false", false},
+		{false, "FALSE", false},
+		{false, "off", false},
+		{false, "no", false},
+		{true, "0", true}, // the flag wins over a false-like environment value
+	}
+	for _, tt := range tests {
+		if got := updateDisabled(tt.flag, tt.env); got != tt.want {
+			t.Errorf("updateDisabled(%v, %q) = %v, want %v", tt.flag, tt.env, got, tt.want)
+		}
+	}
+}
