@@ -8,11 +8,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/minio/selfupdate"
@@ -27,6 +30,18 @@ const (
 	// maxDownloadSize caps the update archive read to prevent unbounded
 	// memory usage from abnormally large or malicious responses.
 	maxDownloadSize = 200 << 20 // 200 MB
+
+	// checksumsAsset is the release asset listing the SHA-256 of every
+	// archive in sha256sum(1) format. The release workflow publishes it.
+	checksumsAsset   = "checksums.txt"
+	maxChecksumsSize = 1 << 20 // 1 MB
+)
+
+// Base URLs of the GitHub endpoints; variables so tests can point them at a
+// local server.
+var (
+	apiBaseURL      = "https://api.github.com"
+	downloadBaseURL = "https://github.com"
 )
 
 // DefaultTimeout is the suggested timeout for a check/update operation.
@@ -93,7 +108,7 @@ func Check(ctx context.Context, current string) (*CheckResult, error) {
 }
 
 func latestRelease(ctx context.Context) (*release, error) {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
+	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest", apiBaseURL, owner, repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -128,16 +143,48 @@ func isNewer(current, latest string) bool {
 	return semver.Compare(current, latest) < 0
 }
 
-// downloadBinary downloads the archive for the given version matching the
-// current platform and extracts the executable from it.
-func downloadBinary(ctx context.Context, tag string) ([]byte, error) {
+// assetName returns the release archive for the current platform and whether
+// it is a zip (Windows) rather than a tar.gz.
+func assetName() (name string, isZip bool) {
 	base := fmt.Sprintf("%s-%s-%s", app, runtime.GOOS, runtime.GOARCH)
-	isZip := runtime.GOOS == "windows"
-	asset := base + ".tar.gz"
-	if isZip {
-		asset = base + ".zip"
+	if runtime.GOOS == "windows" {
+		return base + ".zip", true
 	}
-	url := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", owner, repo, tag, asset)
+	return base + ".tar.gz", false
+}
+
+// downloadBinary downloads the archive for the given version matching the
+// current platform, verifies it against the release's published checksums and
+// extracts the executable from it. A release without a checksum for the
+// archive, or an archive that does not match it, is refused: this binary is
+// about to replace the running one.
+func downloadBinary(ctx context.Context, tag string) ([]byte, error) {
+	asset, isZip := assetName()
+
+	// Fetch the (small) checksum list first, so a release that cannot be
+	// verified is rejected before the archive is downloaded at all.
+	sums, err := fetchAsset(ctx, tag, checksumsAsset, maxChecksumsSize)
+	if err != nil {
+		return nil, fmt.Errorf("cannot verify the update package: %w", err)
+	}
+	data, err := fetchAsset(ctx, tag, asset, maxDownloadSize)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyChecksum(asset, data, sums); err != nil {
+		return nil, err
+	}
+
+	if isZip {
+		return binaryFromZip(data)
+	}
+	return binaryFromTarGz(data)
+}
+
+// fetchAsset downloads one asset of the tagged release, refusing a body larger
+// than limit rather than silently truncating it.
+func fetchAsset(ctx context.Context, tag, name string, limit int64) ([]byte, error) {
+	url := fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", downloadBaseURL, owner, repo, tag, name)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -145,21 +192,43 @@ func downloadBinary(ctx context.Context, tag string) ([]byte, error) {
 	}
 	resp, err := newHTTPClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to download the update package: %w", err)
+		return nil, fmt.Errorf("failed to download %s: %w", name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to download the update package: %s returned %s", asset, resp.Status)
+		return nil, fmt.Errorf("failed to download %s: server returned %s", name, resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the update package: %w", err)
+		return nil, fmt.Errorf("failed to read %s: %w", name, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("failed to download %s: larger than the %d MB limit", name, limit>>20)
+	}
+	return data, nil
+}
+
+// verifyChecksum checks data against the SHA-256 listed for name in sums, a
+// sha256sum(1)-style list ("<hex digest>  <file name>" per line; a leading "*"
+// on the name marks binary mode and is ignored).
+func verifyChecksum(name string, data, sums []byte) error {
+	want := ""
+	for line := range strings.SplitSeq(string(sums), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
+			want = fields[0]
+			break
+		}
+	}
+	if want == "" {
+		return fmt.Errorf("cannot verify the update package: %s lists no checksum for %s", checksumsAsset, name)
 	}
 
-	if isZip {
-		return binaryFromZip(data)
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, want) {
+		return fmt.Errorf("update package %s is corrupted or was tampered with: SHA-256 is %s, expected %s", name, got, want)
 	}
-	return binaryFromTarGz(data)
+	return nil
 }
 
 // binaryFromTarGz returns the contents of the first regular file in the tar.gz

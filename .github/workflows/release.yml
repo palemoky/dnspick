@@ -80,11 +80,25 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: release-assets/
+          merge-multiple: true
+
+      # `dnspick update` and the install scripts verify the archive they
+      # download against this list, and refuse an archive that is not on it.
+      - name: Generate checksums
+        working-directory: release-assets
+        run: |
+          sha256sum -- *.tar.gz *.zip > checksums.txt
+          cat checksums.txt
+          # One line per platform archive, or the release is incomplete.
+          test "$(wc -l < checksums.txt)" -eq 6
 
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            release-assets/**/*
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/checksums.txt

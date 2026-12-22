@@ -28,6 +28,7 @@ var (
 	noSystemDNS      bool
 	langFlag         string
 	jsonOutput       bool
+	noUpdate         bool
 )
 
 var rootCmd = &cobra.Command{
@@ -77,6 +78,7 @@ func setup() {
 	flags.BoolVar(&noSystemDNS, "no-system-dns", false, m.FlagNoSystemDNS)
 	flags.StringVar(&langFlag, "lang", "", m.FlagLang)
 	flags.BoolVar(&jsonOutput, "json", false, m.FlagJSON)
+	flags.BoolVar(&noUpdate, "no-update", false, m.FlagNoUpdate)
 
 	rootCmd.AddCommand(versionCmd, updateCmd)
 }
@@ -179,7 +181,7 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 
 	// Kick off a non-blocking check for a newer release; it runs concurrently
 	// with the benchmark and the notice (if any) is printed at the end.
-	updateCh := startUpdateCheck()
+	updateCh := startUpdateCheck(updateDisabled(noUpdate, os.Getenv(noUpdateEnv)))
 
 	fmt.Print(networkNotice(network))
 	fmt.Printf(m.BenchStarting, len(servers), len(domains))
@@ -207,13 +209,32 @@ const updateCheckTimeout = 3 * time.Second
 // before giving up, so an unusually fast benchmark doesn't block on the network.
 const updateNoticeGrace = 1500 * time.Millisecond
 
+// noUpdateEnv is the environment variable that turns off the background update
+// check, for users who cannot pass --no-update (a double-click launch, a wrapper
+// script, a managed install).
+const noUpdateEnv = "DNSPICK_NO_UPDATE"
+
+// updateDisabled reports whether the background update check is turned off,
+// either by the --no-update flag or by a truthy DNSPICK_NO_UPDATE. An unset,
+// empty or explicitly false-like value leaves it on.
+func updateDisabled(flag bool, env string) bool {
+	if flag {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 // startUpdateCheck launches a non-blocking check for a newer release and returns
-// a channel that yields the result (or nil on any error). It is skipped for
-// non-release builds (e.g. "dev"), which are never valid semver, so local builds
-// are not nagged on every run.
-func startUpdateCheck() <-chan *updater.CheckResult {
+// a channel that yields the result (or nil on any error). It is skipped when
+// disabled by the user, and for non-release builds (e.g. "dev"), which are never
+// valid semver, so local builds are not nagged on every run.
+func startUpdateCheck(disabled bool) <-chan *updater.CheckResult {
 	ch := make(chan *updater.CheckResult, 1)
-	if !semver.IsValid(buildinfo.Version) {
+	if disabled || !semver.IsValid(buildinfo.Version) {
 		ch <- nil
 		return ch
 	}

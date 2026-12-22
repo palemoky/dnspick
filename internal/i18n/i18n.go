@@ -35,6 +35,7 @@ type Messages struct {
 	FlagNoSystemDNS string
 	FlagLang        string
 	FlagJSON        string
+	FlagNoUpdate    string
 
 	// update command.
 	UpdateAvailable  string // non-interactive startup hint: (current, latest, releaseURL)
@@ -97,6 +98,7 @@ var en = &Messages{
 	FlagNoSystemDNS: "Do not detect or test the current system default DNS",
 	FlagLang:        "UI language: en or zh (defaults to $LANG)",
 	FlagJSON:        "Output machine-readable JSON to stdout (suppresses the progress UI)",
+	FlagNoUpdate:    "Do not check for or install a newer release (same as setting DNSPICK_NO_UPDATE=1)",
 
 	UpdateAvailable:  "\n📦 A new version is available: %s → %s\n   Run 'dnspick update' to upgrade. Release notes: %s\n",
 	UpdateAutoNotice: "\n📦 A new version is available: %s → %s, updating automatically...\n",
@@ -152,6 +154,7 @@ var zh = &Messages{
 	FlagNoSystemDNS: "不检测、不测试当前系统默认 DNS",
 	FlagLang:        "界面语言：en 或 zh（默认跟随 $LANG）",
 	FlagJSON:        "以机器可读的 JSON 输出到 stdout（不显示进度界面）",
+	FlagNoUpdate:    "不检查、不自动安装新版本（等同于设置环境变量 DNSPICK_NO_UPDATE=1）",
 
 	UpdateAvailable:  "\n📦 发现新版本：%s → %s\n   运行 'dnspick update' 升级。版本说明：%s\n",
 	UpdateAutoNotice: "\n📦 发现新版本：%s → %s，正在自动更新...\n",
