@@ -9,7 +9,7 @@ require (
 	github.com/olekukonko/tablewriter v1.1.5
 	github.com/quic-go/quic-go v0.66.0
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/term v0.49.0
 )
 
