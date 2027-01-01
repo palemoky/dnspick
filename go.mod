@@ -7,7 +7,7 @@ require (
 	github.com/miekg/dns v1.1.74
 	github.com/minio/selfupdate v0.6.0
 	github.com/olekukonko/tablewriter v1.1.5
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0
 	golang.org/x/term v0.49.0
